@@ -1,5 +1,7 @@
 # Builds the Cal.diy image for cal.tranie.org from upstream calcom/cal.diy
-# and pushes it to ghcr.io/franklintra/cal-diy:<upstream short sha>.
+# and pushes it to ghcr.io/franklintra/cal-diy:<upstream short sha>-r<run>.
+# Cloudflare Turnstile guards the booking form: the Dockerfile is patched so
+# the build takes the public site key (the secret is runtime env on the VPS).
 # The personal VPS pins one tag in chezmoi (vps/cal/compose.yaml).
 # Run it by hand: gh workflow run image.yml -R franklintra/cal.diy --ref franklin
 name: image
@@ -32,7 +34,21 @@ jobs:
 
       - name: Tag
         id: tag
-        run: echo "sha=$(git rev-parse --short=10 HEAD)" >> "$GITHUB_OUTPUT"
+        run: echo "sha=$(git rev-parse --short=10 HEAD)-r${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+      # NEXT_PUBLIC_* values are baked in at build time, and upstream's
+      # Dockerfile does not pass the Turnstile ones through.
+      - name: Turnstile build args
+        run: |
+          python3 - <<'EOF'
+          from pathlib import Path
+          p = Path("Dockerfile"); s = p.read_text()
+          s = s.replace("ARG CSP_POLICY\n", "ARG CSP_POLICY\nARG NEXT_PUBLIC_CLOUDFLARE_SITEKEY\nARG NEXT_PUBLIC_CLOUDFLARE_USE_TURNSTILE_IN_BOOKER\n", 1)
+          s = s.replace("  CSP_POLICY=$CSP_POLICY\n", "  CSP_POLICY=$CSP_POLICY \\\n  NEXT_PUBLIC_CLOUDFLARE_SITEKEY=$NEXT_PUBLIC_CLOUDFLARE_SITEKEY \\\n  NEXT_PUBLIC_CLOUDFLARE_USE_TURNSTILE_IN_BOOKER=$NEXT_PUBLIC_CLOUDFLARE_USE_TURNSTILE_IN_BOOKER\n", 1)
+          assert s.count("TURNSTILE") == 3, s.count("TURNSTILE")
+          p.write_text(s)
+          EOF
+          grep -n TURNSTILE Dockerfile
 
       # The Next.js build reads the database, as in upstream's own
       # docker-build-and-test action.
@@ -67,6 +83,8 @@ jobs:
           build-args: |
             NEXT_PUBLIC_WEBAPP_URL=https://cal.tranie.org
             NEXT_PUBLIC_LICENSE_CONSENT=agree
+            NEXT_PUBLIC_CLOUDFLARE_SITEKEY=0x4AAAAAAGq0sQV7rsjTgIhf
+            NEXT_PUBLIC_CLOUDFLARE_USE_TURNSTILE_IN_BOOKER=1
             CALCOM_TELEMETRY_DISABLED=1
             DATABASE_URL=postgresql://unicorn_user:magical_password@localhost:5432/calendso
             DATABASE_DIRECT_URL=postgresql://unicorn_user:magical_password@localhost:5432/calendso
