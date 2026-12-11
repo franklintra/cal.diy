@@ -1,0 +1,72 @@
+# Builds the Cal.diy image for cal.tranie.org from upstream calcom/cal.diy
+# and pushes it to ghcr.io/franklintra/cal-diy:<upstream short sha>.
+# The personal VPS pins one tag in chezmoi (vps/cal/compose.yaml).
+# Run it by hand: gh workflow run image.yml -R franklintra/cal.diy --ref franklin
+name: image
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Upstream ref of calcom/cal.diy to build"
+        default: "main"
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@v4
+        with:
+          repository: calcom/cal.diy
+          ref: ${{ inputs.ref }}
+
+      - name: Tag
+        id: tag
+        run: echo "sha=$(git rev-parse --short=10 HEAD)" >> "$GITHUB_OUTPUT"
+
+      # The Next.js build reads the database, as in upstream's own
+      # docker-build-and-test action.
+      - name: Start database
+        run: |
+          grep -o '^[^#]*' .env.example > .env
+          docker compose up -d database
+
+      - uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: |
+            network=container:database
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/franklintra/cal-diy:${{ steps.tag.outputs.sha }}
+            ghcr.io/franklintra/cal-diy:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/franklintra/cal.diy
+            org.opencontainers.image.revision=${{ steps.tag.outputs.sha }}
+          build-args: |
+            NEXT_PUBLIC_WEBAPP_URL=https://cal.tranie.org
+            NEXT_PUBLIC_LICENSE_CONSENT=agree
+            CALCOM_TELEMETRY_DISABLED=1
+            DATABASE_URL=postgresql://unicorn_user:magical_password@localhost:5432/calendso
+            DATABASE_DIRECT_URL=postgresql://unicorn_user:magical_password@localhost:5432/calendso
